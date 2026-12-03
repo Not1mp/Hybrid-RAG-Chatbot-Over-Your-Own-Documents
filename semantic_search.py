@@ -29,7 +29,7 @@ else:
         results = []
 
         for index, passage_vector in enumerate(passage_vectors):
-            score = np.dot(question_vector, passage_vector)
+            score = np.dot(question_vector, passage_vector) #cosin similarity
             results.append((score, index))
 
         results.sort(reverse=True)

@@ -4,57 +4,62 @@ from pathlib import Path
 from pypdf import PdfReader
 
 
-data_folder = Path("data")
-storage_folder = Path("storage")
+PROJECT_FOLDER = Path(__file__).resolve().parent
+DATA_FOLDER = PROJECT_FOLDER / "data"
+STORAGE_FOLDER = PROJECT_FOLDER / "storage"
 
-chunk_size = 100
-overlap = 20
-chunks = []
+CHUNK_SIZE = 100
+OVERLAP = 20
 
-# Find the PDFs in the data folder.
-pdf_files = sorted(data_folder.glob("*.pdf"))
 
-if not pdf_files:
-    print("No PDF files found. Put your PDFs inside the data folder.")
-    raise SystemExit
+def prepare_data():
+    pdf_files = sorted(DATA_FOLDER.glob("*.pdf"))
 
-for pdf_path in pdf_files:
-    print("Reading:", pdf_path.name)
-    reader = PdfReader(pdf_path)
-    count_before = len(chunks)
+    if not pdf_files:
+        raise SystemExit("Put your PDFs inside the data folder first.")
 
-    for page_number, page in enumerate(reader.pages, start=1):
-        text = page.extract_text() or ""
-        words = text.split()
-        start = 0
+    chunks = []
 
-        while start < len(words):
-            end = start + chunk_size
-            chunk_text = " ".join(words[start:end])
+    for pdf_path in pdf_files:
+        print("Reading:", pdf_path.name)
+        reader = PdfReader(pdf_path)
+        count_before = len(chunks)
 
-            chunk = {
-                "id": len(chunks) + 1,
-                "file": pdf_path.name,
-                "page": page_number,
-                "text": chunk_text
-            }
+        for page_number, page in enumerate(reader.pages, start=1):
+            text = page.extract_text() or ""
+            words = text.split()
+            start = 0
 
-            chunks.append(chunk)
+            while start < len(words):
+                end = start + CHUNK_SIZE
 
-            if end >= len(words):
-                break
+                chunks.append({
+                    "id": len(chunks) + 1,
+                    "file": pdf_path.name,
+                    "page": page_number,
+                    "text": " ".join(words[start:end]),
+                })
 
-            start = end - overlap
+                if end >= len(words):
+                    break
 
-    print("Chunks from this PDF:", len(chunks) - count_before)
+                start = end - OVERLAP
 
-# Save after all PDFs have been read.
-if chunks:
-    storage_folder.mkdir(exist_ok=True)
+        print("Chunks from this PDF:", len(chunks) - count_before)
 
-    with open(storage_folder / "chunks.json", "w", encoding="utf-8") as file:
-        json.dump(chunks, file, indent=4, ensure_ascii=False)
+    if not chunks:
+        raise SystemExit("The PDFs contained no extractable text.")
 
+    STORAGE_FOLDER.mkdir(exist_ok=True)
+    output = STORAGE_FOLDER / "chunks.json"
+    temporary = STORAGE_FOLDER / "chunks.tmp"
+
+    with temporary.open("w", encoding="utf-8") as file:
+        json.dump(chunks, file, ensure_ascii=False)
+
+    temporary.replace(output)
     print("Total chunks saved:", len(chunks))
-else:
-    print("No readable text found. Check whether you can select text in your PDFs.")
+
+
+if __name__ == "__main__":
+    prepare_data()
