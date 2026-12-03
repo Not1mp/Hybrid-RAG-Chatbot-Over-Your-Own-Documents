@@ -164,4 +164,4 @@ Choose to compare both methods or run one, run the first question or all questio
 ## Author
 
 **Aalok Kumar**, B.Tech in Information Technology, NIT Kurukshetra
-[GitHub](https://github.com/<your-username>) | [LinkedIn](https://www.linkedin.com/in/<your-profile>)
+[GitHub](https://github.com/Not1mp)
