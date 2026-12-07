@@ -1,4 +1,3 @@
-import hashlib
 import json
 import re
 from functools import lru_cache
@@ -7,7 +6,6 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 from rank_bm25 import BM25Plus
-from sentence_transformers import SentenceTransformer
 
 
 PROJECT_FOLDER = Path(__file__).resolve().parent
@@ -28,6 +26,7 @@ def get_words(text):
 
 @lru_cache(maxsize=1)
 def load_model():
+    from sentence_transformers import SentenceTransformer
     return SentenceTransformer(MODEL_NAME)
 
 
@@ -66,21 +65,24 @@ def get_vectors(passages):
 
 
 @lru_cache(maxsize=1)
-def load_search_data(version):
-    # The version changes when prepare_data.py writes a new chunks file.
+def load_chunks(version):
     with CHUNKS_FILE.open(encoding="utf-8") as file:
         chunks = json.load(file)
-
     if not chunks:
-        raise ValueError("No chunks found. Run prepare_data.py first.")
+        raise ValueError("Run prepare_data.py first.")
+    return chunks
 
-    passages = [chunk["text"] for chunk in chunks]
-    tokenized = [get_words(text) for text in passages]
-    bm25 = BM25Plus(tokenized)
-    word_sets = [set(words) for words in tokenized]
-    vectors = np.ascontiguousarray(get_vectors(passages), dtype=np.float32)
 
-    return chunks, bm25, word_sets, vectors
+@lru_cache(maxsize=1)
+def keyword_index(version):
+    tokens = [get_words(chunk["text"]) for chunk in load_chunks(version)]
+    return BM25Plus(tokens), [set(words) for words in tokens]
+
+
+@lru_cache(maxsize=1)
+def passage_vectors(version):
+    passages = [chunk["text"] for chunk in load_chunks(version)]
+    return np.ascontiguousarray(get_vectors(passages), dtype=np.float32)
 
 
 def corpus_version():
@@ -95,7 +97,7 @@ def corpus_version():
 def load_faiss_index(version):
     import faiss
 
-    chunks, bm25, word_sets, vectors = load_search_data(version)
+    vectors = passage_vectors(version)
 
     # HNSW builds a graph of nearby passage vectors.
     index = faiss.IndexHNSWFlat(vectors.shape[1], 32)
@@ -110,110 +112,91 @@ def add_rank_points(indices, scores):
         scores[index] = scores.get(index, 0.0) + 1 / (60 + rank)
 
 
-FIXED_MODE = "Fixed top 5"
-DYNAMIC_MODE = "Dynamic K"
+FIXED_MODE = "Hybrid fixed (5)"
+DYNAMIC_MODE = "Hybrid dynamic K"
 
 
-@lru_cache(maxsize=32)
-def rank_question(question, version):
-    chunks, bm25, word_sets, vectors = load_search_data(version)
+BM25_MODE = "BM25+ only (5)"
+FAISS_MODE = "FAISS only (5)"
+REWRITE_DYNAMIC = "Rewrite + dynamic hybrid"
+METHODS = [BM25_MODE, FAISS_MODE, FIXED_MODE, DYNAMIC_MODE, REWRITE_DYNAMIC]
+REWRITE_MODES = (REWRITE_DYNAMIC,)
 
+
+@lru_cache(maxsize=64)
+def keyword_results(question, version):
     words = get_words(question)
-    if not words:
-        return [], []
-
-    # 1. Find chunks that contain words from the question.
-    keyword_scores = bm25.get_scores(words)
-    question_words = set(words)
-    keyword_indices = []
-
+    bm25, word_sets = keyword_index(version)
+    scores = bm25.get_scores(words)
+    query_words = set(words)
+    matches = []
     for index, passage_words in enumerate(word_sets):
-        if question_words.intersection(passage_words):
-            keyword_indices.append(index)
+        if query_words.intersection(passage_words):
+            matches.append((float(scores[index]), index))
+    matches.sort(reverse=True)
+    return matches[:CANDIDATES]
 
-    keyword_indices.sort(
-        key=lambda index: (keyword_scores[index], index),
-        reverse=True,
-    )
 
-    # 2. Use FAISS to find chunks close to the question embedding.
-    query_vector = load_model().encode(
-        question,
-        normalize_embeddings=True,
-    )
-    query_vector = np.ascontiguousarray(query_vector, dtype=np.float32)
+@lru_cache(maxsize=64)
+def semantic_results(question, version):
+    vector = load_model().encode(question, normalize_embeddings=True)
+    vector = np.ascontiguousarray(vector, dtype=np.float32)
+    index = load_faiss_index(version)
+    distances, indices = index.search(vector.reshape(1, -1), min(CANDIDATES, index.ntotal))
+    matches = []
+    for distance, chunk_index in zip(distances[0], indices[0]):
+        if chunk_index >= 0:
+            matches.append((1 / (1 + float(distance)), int(chunk_index)))
+    return vector, matches
 
-    faiss_index = load_faiss_index(version)
-    limit = min(CANDIDATES, len(chunks))
 
-    distances, indices = faiss_index.search(
-        query_vector.reshape(1, -1),
-        limit,
-    )
+def search_with_query(search_query, method, version, fresh=False):
+    # Bypass per-question caches during benchmarks; keep the indexes warm.
+    keywords_for = keyword_results.__wrapped__ if fresh else keyword_results
+    semantic_for = semantic_results.__wrapped__ if fresh else semantic_results
+    chunks = load_chunks(version)
+    if method not in METHODS:
+        raise ValueError("Unknown retrieval method.")
+    if not get_words(search_query):
+        return chunks, []
 
-    semantic_indices = []
-    distance_by_index = {}
+    if method == BM25_MODE:
+        return chunks, keywords_for(search_query, version)[:MIN_K]
+    query_vector, dense = semantic_for(search_query, version)
+    if method == FAISS_MODE:
+        return chunks, dense[:MIN_K]
 
-    for index, distance in zip(indices[0], distances[0]):
-        index = int(index)
-        if index >= 0:
-            semantic_indices.append(index)
-            distance_by_index[index] = float(distance)
-
-    # 3. Combine the keyword ranking and FAISS ranking.
     combined = {}
-    add_rank_points(keyword_indices, combined)
-    add_rank_points(semantic_indices, combined)
+    keywords = keywords_for(search_query, version)
+    add_rank_points([index for score, index in keywords], combined)
+    add_rank_points([index for score, index in dense], combined)
+    ranked = sorted(combined, key=lambda index: (combined[index], index), reverse=True)
+    results = [(combined[index], index) for index in ranked[:MAX_K]]
+    selected = results[:MIN_K]
+    if method in (DYNAMIC_MODE, REWRITE_DYNAMIC) and len(results) > MIN_K:
+        # BM25-only candidates also have stored embeddings.
+        vectors = passage_vectors(version)
+        previous = None
+        for position in range(MIN_K - 1, len(results)):
+            score, index = results[position]
+            distance = float(np.sum((vectors[index] - query_vector) ** 2))
+            similarity = 1 / (1 + distance)
+            if previous is not None:
+                if similarity <= previous * (1 - DROP):
+                    break
+                selected.append(results[position])
+            previous = similarity
+    return chunks, selected
 
-    ranked_indices = sorted(
-        combined,
-        key=lambda index: (combined[index], index),
-        reverse=True,
-    )
 
-    # Both modes use this same list. Only the stopping point changes.
-    results = []
-    similarities = []
-
-    for index in ranked_indices[:MAX_K]:
-        if index in distance_by_index:
-            distance = distance_by_index[index]
-        else:
-            # BM25 can bring in a chunk outside the FAISS shortlist.
-            # Calculate its squared L2 distance using the same embeddings.
-            difference = vectors[index] - query_vector
-            distance = float(np.sum(difference ** 2))
-
-        # A smaller distance gives a larger similarity score.
-        similarity = 1.0 / (1.0 + distance)
-
-        results.append((combined[index], index))
-        similarities.append(similarity)
-
-    return results, similarities
+def retrieval_query(question, method):
+    question = question.strip()
+    if method in REWRITE_MODES and get_words(question):
+        from query_rewrite import rewrite_query
+        return rewrite_query(question)
+    return question
 
 
 def hybrid_search(question, method=DYNAMIC_MODE):
-    version = corpus_version()
-    chunks, bm25, word_sets, vectors = load_search_data(version)
-    results, similarities = rank_question(question.strip(), version)
-
-    if method == FIXED_MODE:
-        return chunks, results[:MIN_K]
-
-    if method != DYNAMIC_MODE:
-        raise ValueError("Choose Fixed top 5 or Dynamic K.")
-
-    # Start with up to 5 chunks. With fewer than 5, this returns all of them.
-    selected = results[:MIN_K]
-
-    for position in range(MIN_K, len(results)):
-        previous = similarities[position - 1]
-        current = similarities[position]
-
-        if current <= previous * (1 - DROP):
-            break
-
-        selected.append(results[position])
-
-    return chunks, selected
+    query = retrieval_query(question, method)
+    return search_with_query(query, method, corpus_version())

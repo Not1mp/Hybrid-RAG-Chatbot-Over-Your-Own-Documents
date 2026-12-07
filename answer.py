@@ -1,16 +1,27 @@
 from pathlib import Path
 
 from dotenv import load_dotenv
+import os
 from google import genai
+from google.genai import types
 
 
 PROJECT_FOLDER = Path(__file__).resolve().parent
 load_dotenv(PROJECT_FOLDER / ".env")
 
-MODEL_NAME = "gemini-3.1-flash-lite"
+MODEL_NAME = os.getenv("ANSWER_MODEL", "gemini-3.1-flash-lite")
 
 
-def generate_answer(question, chunks, results):
+def usage(response):
+    metadata = getattr(response, "usage_metadata", None)
+    return {
+        "prompt": getattr(metadata, "prompt_token_count", None),
+        "output": getattr(metadata, "candidates_token_count", None),
+        "total": getattr(metadata, "total_token_count", None),
+    }
+
+
+def answer_with_usage(question, chunks, results, evaluation=False):
     passages = []
 
     for rank, (score, index) in enumerate(results, start=1):
@@ -51,9 +62,15 @@ Do not guess, use outside knowledge, or invent citations.
         response = client.models.generate_content(
             model=MODEL_NAME,
             contents=prompt,
+            config=types.GenerateContentConfig(temperature=0) if evaluation else None,
         )
 
     if not response.text:
         raise RuntimeError("Gemini returned an empty answer. Please retry.")
 
-    return response.text
+    return response.text, usage(response)
+
+
+def generate_answer(question, chunks, results):
+    text, _ = answer_with_usage(question, chunks, results)
+    return text
