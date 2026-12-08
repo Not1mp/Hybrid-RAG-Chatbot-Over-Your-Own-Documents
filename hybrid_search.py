@@ -150,7 +150,7 @@ def semantic_results(question, version):
     return vector, matches
 
 
-def search_with_query(search_query, method, version, fresh=False):
+def search_with_query(search_query, method, version, fresh=False, top_k=None):
     # Bypass per-question caches during benchmarks; keep the indexes warm.
     keywords_for = keyword_results.__wrapped__ if fresh else keyword_results
     semantic_for = semantic_results.__wrapped__ if fresh else semantic_results
@@ -161,16 +161,18 @@ def search_with_query(search_query, method, version, fresh=False):
         return chunks, []
 
     if method == BM25_MODE:
-        return chunks, keywords_for(search_query, version)[:MIN_K]
+        return chunks, keywords_for(search_query, version)[:top_k or MIN_K]
     query_vector, dense = semantic_for(search_query, version)
     if method == FAISS_MODE:
-        return chunks, dense[:MIN_K]
+        return chunks, dense[:top_k or MIN_K]
 
     combined = {}
     keywords = keywords_for(search_query, version)
     add_rank_points([index for score, index in keywords], combined)
     add_rank_points([index for score, index in dense], combined)
     ranked = sorted(combined, key=lambda index: (combined[index], index), reverse=True)
+    if top_k:  # ranking metrics need a plain top-k list
+        return chunks, [(combined[index], index) for index in ranked[:top_k]]
     results = [(combined[index], index) for index in ranked[:MAX_K]]
     selected = results[:MIN_K]
     if method in (DYNAMIC_MODE, REWRITE_DYNAMIC) and len(results) > MIN_K:

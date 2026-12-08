@@ -12,6 +12,11 @@ load_dotenv(PROJECT_FOLDER / ".env")
 MODEL_NAME = os.getenv("ANSWER_MODEL", "gemini-3.1-flash-lite")
 
 
+def gemini_client():
+    # Without a timeout a stalled request can hang forever and keep the run locked.
+    return genai.Client(http_options=types.HttpOptions(timeout=90_000))  # milliseconds
+
+
 def usage(response):
     metadata = getattr(response, "usage_metadata", None)
     return {
@@ -58,7 +63,7 @@ Do not guess, use outside knowledge, or invent citations.
         + "\n\nPDF passages:\n" + "\n\n".join(passages)
     )
 
-    with genai.Client() as client:
+    with gemini_client() as client:
         response = client.models.generate_content(
             model=MODEL_NAME,
             contents=prompt,

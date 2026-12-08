@@ -1,7 +1,8 @@
+from pathlib import Path
 from pypdf import PdfReader
 
 file_name = "notes.pdf"
-reader = PdfReader("data/" + file_name)
+reader = PdfReader(Path(__file__).resolve().parent / "data" / file_name)
 
 print("Total pages:", len(reader.pages))
 

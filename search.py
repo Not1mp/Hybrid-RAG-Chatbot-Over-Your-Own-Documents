@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import re
 from rank_bm25 import BM25Plus
 
@@ -8,7 +9,7 @@ def get_words(text):
 
 
 # Read the chunks you saved in Step 2.
-with open("storage/chunks.json", "r", encoding="utf-8") as file:
+with open(Path(__file__).resolve().parent / "storage" / "chunks.json", "r", encoding="utf-8") as file:
     chunks = json.load(file)
 
 # Keep the words for each chunk in the same order as the chunks.

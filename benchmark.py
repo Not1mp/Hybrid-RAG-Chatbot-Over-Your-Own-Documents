@@ -63,9 +63,8 @@ def read_csv(uploaded_bytes):
 
 
 def grade_answer(row, answer, judge):
-    from google import genai
     from google.genai import types
-    from answer import usage
+    from answer import gemini_client, usage
 
     instructions = """
 Grade the chatbot answer using the question, category and expected answer.
@@ -88,7 +87,7 @@ The grade must be Correct, Partial, or Incorrect. Give a short reason.
         "chatbot_answer": answer,
     }
 
-    with genai.Client() as client:
+    with gemini_client() as client:
         response = client.models.generate_content(
             model=judge,
             contents=json.dumps(payload, ensure_ascii=False),
@@ -141,8 +140,13 @@ def retrieve(question, method, evaluation):
 
 
 def gold_pages(row):
-    numbers = re.findall(r"PDF\s+p\.\s*(\d+)", row["reference"], re.I)
-    return {(row["source_pdf"], int(n)) for n in numbers}
+    # Handles "PDF p.6", "PDF pp.6-8" and "PDF p.6, 9".
+    pages = set()
+    pattern = r"PDF\s+pp?\.\s*(\d+(?:\s*(?:[-–,&]|and)\s*(?:pp?\.\s*)?\d+)*)"
+    for group in re.findall(pattern, row["reference"], re.I):
+        for start, end in re.findall(r"(\d+)(?:\s*[-–]\s*(\d+))?", group):
+            pages.update(range(int(start), int(end or start) + 1))
+    return {(row["source_pdf"], page) for page in pages}
 
 
 def page_metrics(row, sources):

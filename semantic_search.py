@@ -1,9 +1,10 @@
 import json
+from pathlib import Path
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
 # Read the passages saved in Step 2.
-with open("storage/chunks.json", "r", encoding="utf-8") as file:
+with open(Path(__file__).resolve().parent / "storage" / "chunks.json", "r", encoding="utf-8") as file:
     chunks = json.load(file)
 
 if not chunks:

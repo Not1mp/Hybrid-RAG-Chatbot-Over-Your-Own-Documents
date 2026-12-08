@@ -87,7 +87,7 @@ cd <Hybrid-RAG-Chatbot-Over-Your-Own-Documents>
 **2. Install dependencies** (Python 3.10 or newer is recommended)
 
 ```bash
-pip install pypdf sentence-transformers rank-bm25 faiss-cpu numpy streamlit google-genai python-dotenv
+pip install -U pypdf sentence-transformers rank-bm25 faiss-cpu numpy pandas altair filelock streamlit google-genai python-dotenv
 ```
 
 **3. Add your Gemini API key**

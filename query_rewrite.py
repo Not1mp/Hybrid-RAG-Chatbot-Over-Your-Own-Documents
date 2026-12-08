@@ -1,9 +1,8 @@
 from functools import lru_cache
 
-from google import genai
 from google.genai import types
 
-from answer import MODEL_NAME, usage  # Also loads the project's .env file.
+from answer import MODEL_NAME, gemini_client, usage  # Also loads the project's .env file.
 
 
 def rewrite_with_usage(question):
@@ -14,7 +13,7 @@ def rewrite_with_usage(question):
         "Do not answer, guess facts, resolve unknown entities or add commentary. "
         "Return only the search query."
     )
-    with genai.Client() as client:
+    with gemini_client() as client:
         response = client.models.generate_content(
             model=MODEL_NAME,
             contents=question,

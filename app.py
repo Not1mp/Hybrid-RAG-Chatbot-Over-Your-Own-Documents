@@ -9,6 +9,7 @@ import streamlit as st
 from filelock import FileLock, Timeout
 
 import benchmark as bench
+import metrics
 import hybrid_search as search
 import run_store as store
 from answer import MODEL_NAME
@@ -58,7 +59,8 @@ def run_batch(run, config, first):
                 st.error("Code, model settings or indexed documents changed. Start a new run.")
                 return
             targets = rows[:1] if first else rows
-            bench.warm_up(methods)
+            with st.spinner("Loading the search model (slow the first time)…"):
+                bench.warm_up(methods)
             progress = st.progress(0.0)
             for number, row in enumerate(targets):
                 pair = saved.setdefault(row["id"], {})
@@ -87,7 +89,7 @@ def run_batch(run, config, first):
                             return
                 progress.progress((number + 1) / len(targets))
     except Timeout:
-        st.info("This run is already active in another session.")
+        st.info("A previous attempt is still finishing and holds this run. Wait up to 2 minutes and retry, or stop Streamlit (Ctrl+C) and start it again.")
     except Exception as error:
         st.error(str(error))
 
@@ -99,7 +101,12 @@ def results_table(rows, saved, methods):
             item = saved.get(row["id"], {}).get(method, {})
             if "grade" in item:
                 records.append({**row, **item, "method": method, "type": bench.question_type(row)})
-    return pd.DataFrame(records)
+    table = pd.DataFrame(records)
+    # All-empty columns are otherwise "object" type and break averages.
+    for col in ("recall", "precision5", "rr", "prompt_tokens", "total_tokens"):
+        if col in table:
+            table[col] = table[col].astype(float)
+    return table
 
 
 def percent(series):
@@ -148,7 +155,7 @@ def show_leaderboard(paired):
         x=alt.X("Median s:Q", title="Median query time (seconds)"),
         y=alt.Y(metric+":Q", scale=alt.Scale(domain=[0,100])),
         color="Method:N", tooltip=["Method", "Fully correct %", "Half-credit score %", "Median s", "P95 s"])
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
     near_best = scores[scores[metric] >= scores[metric].max() - 2]
     fastest = near_best.sort_values(["Median s","Avg query calls"]).iloc[0]
     st.write(f"Fastest within 2 percentage points of the best {metric}: {fastest['Method']}.")
@@ -224,6 +231,8 @@ def dashboard(run, config, rows, saved, reviews):
         paired = table[count == len(methods)]
     tabs = st.tabs(["Leaderboard","By question type","Compare two methods","Failures","Question inspector","Run history"])
     with tabs[0]:
+        if not paired.empty:
+            metrics.end_to_end(paired)
         show_leaderboard(paired)
         if not table.empty:
             details = table.copy()
@@ -309,9 +318,11 @@ def evaluate():
 def main():
     st.set_page_config(page_title="Hybrid RAG Chatbot", layout="wide")
     st.title("Hybrid RAG Chatbot")
-    page = st.sidebar.radio("Open",["Ask your PDFs","Evaluate methods"])
+    page = st.sidebar.radio("Open",["Ask your PDFs","Evaluate methods","Retrieval metrics"])
     if page == "Ask your PDFs":
         ask_screen()
+    elif page == "Retrieval metrics":
+        metrics.retrieval_screen()
     else:
         evaluate()
 
